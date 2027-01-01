@@ -98,3 +98,30 @@ test('kandidat turun menjadi follower saat respons vote membawa term lebih tingg
   assert.equal(node.role, ROLES.FOLLOWER);
   assert.equal(node.term, 5);
 });
+
+function setEntry(term, key, value) {
+  return { term, command: { type: 'set', key, value } };
+}
+
+test('voter menolak kandidat yang log-nya kurang up-to-date (paper Raft §5.4.1)', (t) => {
+  const { node } = createNode(t);
+  // node punya dua entri committed dari leader B: index 0 (term 1) dan index 1 (term 2)
+  node.handleAppendEntries({ term: 2, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [setEntry(1, 'a', 1), setEntry(2, 'b', 2)], leaderCommit: 1 });
+
+  assert.equal(node.handleRequestVote(3, 'X', -1, 0), false, 'log kosong');
+  assert.equal(node.handleRequestVote(4, 'X', 0, 1), false, 'last term lebih kecil');
+  assert.equal(node.handleRequestVote(5, 'X', 0, 2), false, 'last term sama tapi log lebih pendek');
+  assert.equal(node.handleRequestVote(6, 'X', 1, 2), true, 'log sama persis');
+  assert.equal(node.handleRequestVote(7, 'Y', 0, 3), true, 'last term lebih besar walau log lebih pendek');
+});
+
+test('kandidat mengirim lastLogIndex dan lastLogTerm di RequestVote', async (t) => {
+  const { node, calls } = createNode(t);
+  node.handleAppendEntries({ term: 2, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [setEntry(1, 'a', 1), setEntry(2, 'b', 2)], leaderCommit: 1 });
+
+  t.mock.timers.tick(300);
+  await flush();
+
+  const [call] = open(calls, '/request-vote');
+  assert.deepEqual(call.body, { term: 3, candidateId: 'A', lastLogIndex: 1, lastLogTerm: 2 });
+});

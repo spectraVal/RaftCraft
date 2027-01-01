@@ -70,7 +70,12 @@ export class RaftNode {
 
     async requestVoteFrom(peer) {
         try {
-            const data = await this.send(peer, "/request-vote", { term: this.term, candidateId: this.id });
+            const data = await this.send(peer, "/request-vote", {
+                term: this.term,
+                candidateId: this.id,
+                lastLogIndex: this.log.length - 1,
+                lastLogTerm: this.lastLogTerm(),
+            });
             if (data.term > this.term) {
                 this.becomeFollower(data.term);
                 return false;
@@ -82,12 +87,22 @@ export class RaftNode {
         }
     }
 
-    handleRequestVote(candidateTerm, candidateId) {
+    lastLogTerm() {
+        return this.log.length > 0 ? this.log[this.log.length - 1].term : 0;
+    }
+
+    handleRequestVote(candidateTerm, candidateId, lastLogIndex, lastLogTerm) {
         if (candidateTerm > this.term) {
             this.becomeFollower(candidateTerm);
         }
 
-        if (candidateTerm === this.term && (this.votedFor === null || this.votedFor === candidateId)) {
+        // Election restriction (§5.4.1): hanya pilih kandidat yang log-nya minimal se-up-to-date log sendiri,
+        // agar leader baru pasti memiliki semua entri yang sudah committed.
+        const myLastTerm = this.lastLogTerm();
+        const logOk = lastLogTerm > myLastTerm ||
+            (lastLogTerm === myLastTerm && lastLogIndex >= this.log.length - 1);
+
+        if (candidateTerm === this.term && logOk && (this.votedFor === null || this.votedFor === candidateId)) {
             this.votedFor = candidateId;
             this.resetElectionTimer();
             console.log(`[Node ${this.id}] vote GRANTED ke ${candidateId} untuk term ${candidateTerm}`);

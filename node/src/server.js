@@ -34,8 +34,8 @@ app.get("/status", (req, res) => {
 });
 
 app.post("/request-vote", (req, res) => {
-    const { term, candidateId } = req.body;
-    const voteGranted = node.handleRequestVote(term, candidateId);
+    const { term, candidateId, lastLogIndex, lastLogTerm } = req.body;
+    const voteGranted = node.handleRequestVote(term, candidateId, lastLogIndex, lastLogTerm);
     res.json({ voteGranted, term: node.term });
 });
 
