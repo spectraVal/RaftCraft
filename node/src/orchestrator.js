@@ -101,8 +101,5 @@ function shutdown() {
     setTimeout(() => process.exit(0), 2000).unref(); // Force exit if not closed in time
 }
 
-process.on("SIGINT", () => {
-    console.log('\n[Orchestrator] Shutting down all nodes...');
-    for (const id of Object.keys(NODE_CONFIGS)) killNode(id);
-    process.exit(0);
-});
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
