@@ -212,3 +212,16 @@ test('balasan AppendEntries yang tiba setelah leader turun diabaikan', async (t)
 
   assert.deepEqual(node.matchIndex, { B: -1, C: -1 }, 'node yang sudah bukan leader tidak boleh mencatat replikasi');
 });
+
+test('leader baru meng-commit entri dari term sebelumnya lewat no-op tanpa menunggu write baru', async (t) => {
+  const { node, calls } = createNode(t);
+  // entri dari leader B (term 1) sudah ada di node, tapi B mati sebelum memberitahu commit-nya
+  node.handleAppendEntries({ term: 1, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [setEntry(1, 'foo', 'bar')], leaderCommit: -1 });
+
+  await electLeader(t, node, calls);
+  t.mock.timers.tick(50);
+  for (const call of open(calls, '/append-entries')) call.reply({ success: true, term: node.term });
+  await flush();
+
+  assert.equal(node.store.get('foo'), 'bar');
+});

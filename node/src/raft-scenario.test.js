@@ -67,7 +67,9 @@ test('data yang sudah committed tetap konsisten setelah leader mati dan re-elect
       body: JSON.stringify({ key: 'foo', value: 'bar' }),
     });
 
-    const committed = await waitForCommit(leaderPort, 0, 3000);
+    // index 0 berisi no-op dari leader, jadi tunggu index entri `foo` yang sebenarnya
+    const { logLength } = await getStatus(leaderPort);
+    const committed = await waitForCommit(leaderPort, logLength - 1, 3000);
     assert.ok(committed, 'Write harus ter-commit dalam 3 detik');
 
     const leaderId = leaderPort === 6001 ? 'A' : leaderPort === 6002 ? 'B' : 'C';

@@ -133,6 +133,10 @@ export class RaftNode {
             this.matchIndex[peer] = -1;
         }
 
+        // Leader hanya boleh meng-commit entri dari term-nya sendiri (§5.4.2). Entri no-op ini membuat
+        // entri dari term sebelumnya ikut ter-commit tanpa menunggu write baru dari client (§8).
+        this.log.push({ term: this.term, command: { type: "noop" } });
+
         this.startHeartbeat();
     }
 
