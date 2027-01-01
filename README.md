@@ -1,8 +1,8 @@
 # Distributed Key-Value Store with Raft Consensus
 
-**Status**: In Development (Fase 2 - Planning)
-**Author**: [Nama Anda]
-**Last updated**: 2026-07-26
+**Status**: MVP selesai (Milestone 0–5); tahap berikutnya: perbaikan correctness Raft
+**Author**: spectraVal
+**Last updated**: 2027-01-01
 
 ---
 
