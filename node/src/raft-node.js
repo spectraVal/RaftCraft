@@ -42,29 +42,25 @@ export class RaftNode {
         this.electionTimer = setTimeout(() => this.startElection(), timeoutMs);
     }
 
-    async startElection() {
+    startElection() {
         this.role = ROLES.CANDIDATE;
         this.term += 1;
         this.votedFor = this.id;
+        const electionTerm = this.term;
+        this.resetElectionTimer(); // split vote -> election baru saat timeout berikutnya
         console.log(`[Node ${this.id}] election timeout -> mulai election term ${this.term}`);
 
         let votes = 1; // vote untuk diri sendiri
-        
-        const results = await Promise.allSettled(
-            this.peers.map((peer) => this.requestVoteFrom(peer))
-        );
-
-        for (const result of results) {
-            if (result.status === 'fulfilled' && result.value) votes += 1;
-        }
-
         const majority = Math.floor(this.peers.length / 2) + 1;
-        
-        if (votes >= majority && this.role === ROLES.CANDIDATE) {
-            this.becomeLeader();
-        } else if (this.role === ROLES.CANDIDATE) {
-            this.role = ROLES.FOLLOWER;
-            this.resetElectionTimer();
+        if (votes >= majority) return this.becomeLeader(); // cluster tanpa peer
+
+        for (const peer of this.peers) {
+            this.requestVoteFrom(peer).then((granted) => {
+                // Respons dari election yang sudah usang (term berubah atau sudah bukan kandidat) diabaikan.
+                if (!granted || this.role !== ROLES.CANDIDATE || this.term !== electionTerm) return;
+                votes += 1;
+                if (votes >= majority) this.becomeLeader();
+            });
         }
     }
 

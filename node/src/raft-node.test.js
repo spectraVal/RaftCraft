@@ -125,3 +125,36 @@ test('kandidat mengirim lastLogIndex dan lastLogTerm di RequestVote', async (t) 
   const [call] = open(calls, '/request-vote');
   assert.deepEqual(call.body, { term: 3, candidateId: 'A', lastLogIndex: 1, lastLogTerm: 2 });
 });
+
+test('vote dari election term lama yang datang terlambat tidak dihitung di election term baru', async (t) => {
+  const { node, calls } = createNode(t);
+  t.mock.timers.tick(300); // election term 1, respons vote ditahan
+  await flush();
+  const term1Votes = open(calls, '/request-vote');
+  assert.equal(term1Votes[0].body.term, 1);
+
+  node.handleRequestVote(2, 'C', 99, 99); // node turun ke term 2 dan memilih C
+  t.mock.timers.tick(300); // C tidak kunjung memimpin, node memulai election term 3
+  await flush();
+  assert.equal(node.term, 3);
+
+  for (const call of term1Votes) call.reply({ voteGranted: true, term: 1 });
+  await flush();
+  assert.notEqual(node.role, ROLES.LEADER, 'vote term 1 tidak boleh memenangkan term 3');
+
+  for (const call of open(calls, '/request-vote')) call.reply({ voteGranted: true, term: 3 });
+  await flush();
+  assert.equal(node.role, ROLES.LEADER);
+});
+
+test('kandidat langsung menjadi leader saat mayoritas tercapai tanpa menunggu peer yang tidak merespons', async (t) => {
+  const { node, calls } = createNode(t);
+  t.mock.timers.tick(300);
+  await flush();
+
+  const voteB = open(calls, '/request-vote').find((c) => c.peer === 'B');
+  voteB.reply({ voteGranted: true, term: 1 }); // C tidak pernah membalas
+  await flush();
+
+  assert.equal(node.role, ROLES.LEADER);
+});
