@@ -71,6 +71,10 @@ export class RaftNode {
     async requestVoteFrom(peer) {
         try {
             const data = await this.send(peer, "/request-vote", { term: this.term, candidateId: this.id });
+            if (data.term > this.term) {
+                this.becomeFollower(data.term);
+                return false;
+            }
             return data.voteGranted;
         } catch (err) {
             console.error(`[Node ${this.id}] Error requesting vote from ${peer}:`, err);
@@ -80,9 +84,7 @@ export class RaftNode {
 
     handleRequestVote(candidateTerm, candidateId) {
         if (candidateTerm > this.term) {
-            this.term = candidateTerm;
-            this.votedFor = null;
-            this.role = ROLES.FOLLOWER;
+            this.becomeFollower(candidateTerm);
         }
 
         if (candidateTerm === this.term && (this.votedFor === null || this.votedFor === candidateId)) {
@@ -94,6 +96,19 @@ export class RaftNode {
 
         console.log(`[Node ${this.id}] vote REJECTED ke ${candidateId} untuk term ${candidateTerm}`);
         return false;
+    }
+
+    // Satu-satunya jalur turun jabatan: menghentikan heartbeat agar node ini tidak lagi bertindak sebagai leader.
+    becomeFollower(term) {
+        if (term > this.term) {
+            this.term = term;
+            this.votedFor = null;
+            this.leaderId = null;
+        }
+        this.role = ROLES.FOLLOWER;
+        clearInterval(this.hearbeatInterval);
+        this.hearbeatInterval = null;
+        this.resetElectionTimer();
     }
 
     becomeLeader() {
@@ -135,11 +150,7 @@ export class RaftNode {
             });
 
             if (data.term > this.term) {
-                this.term = data.term;
-                this.role = ROLES.FOLLOWER;
-                this.leaderId = null;
-                clearInterval(this.hearbeatInterval);
-                this.resetElectionTimer();
+                this.becomeFollower(data.term);
                 return;
             }
 
@@ -185,10 +196,8 @@ export class RaftNode {
             return { success: false, term: this.term };
         }
 
-        this.term = term;
-        this.role = ROLES.FOLLOWER;
+        this.becomeFollower(term);
         this.leaderId = leaderId;
-        this.resetElectionTimer();
 
         if (prevLogIndex >= 0) {
             const prevEntry = this.log[prevLogIndex];

@@ -42,3 +42,59 @@ test('follower tanpa heartbeat memulai election dan menjadi leader setelah mayor
   assert.equal(node.term, 1);
   assert.equal(node.leaderId, 'A');
 });
+
+function appendEntriesCount(calls) {
+  return calls.filter((c) => c.path === '/append-entries').length;
+}
+
+test('leader yang menerima RequestVote ber-term lebih tinggi berhenti mengirim heartbeat', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+  t.mock.timers.tick(50);
+  assert.ok(appendEntriesCount(calls) > 0, 'precondition: leader mengirim heartbeat');
+
+  node.handleRequestVote(node.term + 1, 'Z', 99, 99);
+  const sentBefore = appendEntriesCount(calls);
+  t.mock.timers.tick(100); // di bawah election timeout minimum, jadi node belum mulai election baru
+  await flush();
+
+  assert.equal(node.role, ROLES.FOLLOWER);
+  assert.equal(appendEntriesCount(calls), sentBefore, 'node yang sudah turun tidak boleh mengirim AppendEntries');
+});
+
+test('leader yang menerima AppendEntries ber-term lebih tinggi berhenti mengirim heartbeat', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+
+  node.handleAppendEntries({ term: node.term + 1, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [], leaderCommit: -1 });
+  const sentBefore = appendEntriesCount(calls);
+  t.mock.timers.tick(100);
+  await flush();
+
+  assert.equal(node.role, ROLES.FOLLOWER);
+  assert.equal(node.leaderId, 'B');
+  assert.equal(appendEntriesCount(calls), sentBefore, 'node yang sudah turun tidak boleh mengirim AppendEntries');
+});
+
+test('term yang naik lewat AppendEntries mereset votedFor', (t) => {
+  const { node } = createNode(t);
+  assert.equal(node.handleRequestVote(1, 'X', 99, 99), true);
+
+  node.handleAppendEntries({ term: 2, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [], leaderCommit: -1 });
+
+  assert.equal(node.votedFor, null, 'vote di term 1 tidak berlaku di term 2');
+  assert.equal(node.handleRequestVote(2, 'C', 99, 99), true);
+});
+
+test('kandidat turun menjadi follower saat respons vote membawa term lebih tinggi', async (t) => {
+  const { node, calls } = createNode(t);
+  t.mock.timers.tick(300);
+  await flush();
+  assert.equal(node.role, ROLES.CANDIDATE);
+
+  for (const call of open(calls, '/request-vote')) call.reply({ voteGranted: false, term: 5 });
+  await flush();
+
+  assert.equal(node.role, ROLES.FOLLOWER);
+  assert.equal(node.term, 5);
+});
