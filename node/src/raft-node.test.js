@@ -225,3 +225,75 @@ test('leader baru meng-commit entri dari term sebelumnya lewat no-op tanpa menun
 
   assert.equal(node.store.get('foo'), 'bar');
 });
+
+function track(promiseOrValue) {
+  const state = { result: undefined };
+  Promise.resolve(promiseOrValue).then((r) => { state.result = r; });
+  return state;
+}
+
+test('set baru membalas sukses setelah entri ter-commit di mayoritas', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+
+  const write = track(node.clientSet('k', 'v'));
+  await flush();
+  assert.equal(write.result, undefined, 'belum boleh membalas sebelum mayoritas mengonfirmasi');
+
+  t.mock.timers.tick(50);
+  for (const call of open(calls, '/append-entries')) call.reply({ success: true, term: node.term });
+  await flush();
+
+  assert.deepEqual(write.result, { success: true });
+  assert.equal(node.store.get('k'), 'v');
+});
+
+test('set gagal jika tidak ter-commit dalam 2 detik', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+
+  const write = track(node.clientSet('k', 'v')); // peer tidak pernah membalas
+  t.mock.timers.tick(1999);
+  await flush();
+  assert.equal(write.result, undefined);
+
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(write.result.success, false);
+});
+
+test('set gagal jika leader turun sebelum entri ter-commit', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+
+  const write = track(node.clientSet('k', 'v'));
+  node.handleRequestVote(node.term + 1, 'Z', 99, 99);
+  await flush();
+
+  assert.equal(write.result.success, false);
+});
+
+test('get ditolak jika leader tidak bisa mengonfirmasi kepemimpinannya ke mayoritas', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+
+  const read = track(node.clientGet('k'));
+  await flush();
+  for (const call of open(calls, '/append-entries')) call.fail(); // leader terisolasi dari jaringan
+  await flush();
+
+  assert.equal(read.result.success, false);
+});
+
+test('get leader baru mengembalikan data committed dari term sebelumnya, bukan null', async (t) => {
+  const { node, calls } = createNode(t);
+  node.handleAppendEntries({ term: 1, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [setEntry(1, 'foo', 'bar')], leaderCommit: -1 });
+  await electLeader(t, node, calls);
+
+  const read = track(node.clientGet('foo')); // sebelum heartbeat pertama, no-op belum ter-commit
+  await flush();
+  for (const call of open(calls, '/append-entries')) call.reply({ success: true, term: node.term });
+  await flush();
+
+  assert.deepEqual(read.result, { success: true, value: 'bar' });
+});

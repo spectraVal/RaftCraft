@@ -1,5 +1,5 @@
 import express from "express";
-import { RaftNode } from "./raft-node.js";
+import { RaftNode, NOT_LEADER } from "./raft-node.js";
 
 // Configure via environment variables
 const NODE_ID = process.env.NODE_ID;
@@ -44,13 +44,17 @@ app.post("/append-entries", (req, res) => {
     res.json(result);
 });
 
-app.post("/client/set", (req, res) => {
+app.post("/client/set", async (req, res) => {
     const { key, value } = req.body;
-    res.json(node.clientSet(key, value));
+    const result = await node.clientSet(key, value);
+    // 503: write tidak dapat dipastikan ter-commit (timeout atau leader turun), lihat ADR-004
+    res.status(result.success || result.message === NOT_LEADER ? 200 : 503).json(result);
 });
 
-app.get("/client/get/:key", (req, res) => {
-    res.json(node.clientGet(req.params.key));
+app.get("/client/get/:key", async (req, res) => {
+    const result = await node.clientGet(req.params.key);
+    // 503: leader belum bisa memastikan data yang dibaca tidak basi, lihat ADR-004
+    res.status(result.success || result.message === NOT_LEADER ? 200 : 503).json(result);
 });
 
 app.listen(PORT, () => {    console.log(`[Node ${NODE_ID}] listening on port ${PORT}`);

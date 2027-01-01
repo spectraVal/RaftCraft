@@ -1,6 +1,9 @@
 export const ROLES = { FOLLOWER: "follower", CANDIDATE: "candidate", LEADER: "leader" };
 
+export const NOT_LEADER = "Not the leader";
+
 const RPC_TIMEOUT_MS = 150; // di bawah election timeout minimum, agar RPC macet tidak melewati satu putaran election
+const CLIENT_WRITE_TIMEOUT_MS = 2000; // di atas target re-election (< 1 detik), lihat ADR-004
 
 async function httpSend(peer, path, body) {
     const response = await fetch(`http://${peer}${path}`, {
@@ -32,6 +35,7 @@ export class RaftNode {
         this.leaderId = null;
         this.nextIndex = {}; // per peer: indext entry berikutnya yang akan dikirim
         this.matchIndex = {}; // per peer: index entry tertinggi yang telah di-acknowledge oleh peer
+        this.pendingWrites = new Map(); // index log -> { resolve, timer } untuk clientSet yang menunggu commit
 
         this.resetElectionTimer();
     }
@@ -51,7 +55,7 @@ export class RaftNode {
         console.log(`[Node ${this.id}] election timeout -> mulai election term ${this.term}`);
 
         let votes = 1; // vote untuk diri sendiri
-        const majority = Math.floor(this.peers.length / 2) + 1;
+        const majority = this.majority();
         if (votes >= majority) return this.becomeLeader(); // cluster tanpa peer
 
         for (const peer of this.peers) {
@@ -62,6 +66,10 @@ export class RaftNode {
                 if (votes >= majority) this.becomeLeader();
             });
         }
+    }
+
+    majority() {
+        return Math.floor(this.peers.length / 2) + 1;
     }
 
     async requestVoteFrom(peer) {
@@ -120,6 +128,11 @@ export class RaftNode {
         clearInterval(this.hearbeatInterval);
         this.hearbeatInterval = null;
         this.resetElectionTimer();
+
+        // Entri yang belum ter-commit masih bisa di-commit atau dibuang oleh leader berikutnya: hasilnya tidak diketahui.
+        for (const index of [...this.pendingWrites.keys()]) {
+            this.finishWrite(index, { success: false, message: "Leader stepped down before commit; write may or may not be applied" });
+        }
     }
 
     becomeLeader() {
@@ -148,6 +161,7 @@ export class RaftNode {
         }, 50); // target interval ~50ms
     }
 
+    // Resolve true jika peer membalas dan masih mengakui node ini sebagai leader di term yang sama.
     async replicateTo(peer) {
         const nextIdx = this.nextIndex[peer] ?? this.log.length;
         const prevLogIndex = nextIdx - 1;
@@ -167,10 +181,10 @@ export class RaftNode {
 
             if (data.term > this.term) {
                 this.becomeFollower(data.term);
-                return;
+                return false;
             }
             // Balasan untuk request dari term/kepemimpinan yang sudah lewat tidak boleh mengubah state leader.
-            if (this.role !== ROLES.LEADER || this.term !== sentTerm) return;
+            if (this.role !== ROLES.LEADER || this.term !== sentTerm) return false;
 
             if (data.success) {
                 // Balasan bisa tiba tidak berurutan; matchIndex hanya boleh naik.
@@ -180,7 +194,10 @@ export class RaftNode {
             } else {
                 this.nextIndex[peer] = Math.max(0, nextIdx - 1);
             }
-        } catch (err) {}
+            return true;
+        } catch (err) {
+            return false;
+        }
     }
 
     updateCommitIndex() {
@@ -205,7 +222,16 @@ export class RaftNode {
             if (command.type === "set") {
                 this.store.set(command.key, command.value);
             }
+            this.finishWrite(this.lastApplied, { success: true });
         }
+    }
+
+    finishWrite(index, result) {
+        const pending = this.pendingWrites.get(index);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        this.pendingWrites.delete(index);
+        pending.resolve(result);
     }
 
     handleAppendEntries(payload) {
@@ -246,17 +272,35 @@ export class RaftNode {
     }
 
     // Client facing
+    // Resolve setelah entri ter-commit dan di-apply; gagal jika timeout atau leader turun (ADR-004).
     clientSet(key, value) {
         if (this.role !== ROLES.LEADER) {
-            return { success: false, message: "Not the leader", leaderId: this.leaderId };
+            return Promise.resolve({ success: false, message: NOT_LEADER, leaderId: this.leaderId });
         }
         this.log.push({ term: this.term, command: { type: "set", key, value } });
-        return { success: true };
+        const index = this.log.length - 1;
+        return new Promise((resolve) => {
+            const timer = setTimeout(
+                () => this.finishWrite(index, { success: false, message: "Commit timeout; write may or may not be applied" }),
+                CLIENT_WRITE_TIMEOUT_MS,
+            );
+            this.pendingWrites.set(index, { resolve, timer });
+        });
     }
 
-    clientGet(key) {
+    // ReadIndex (§8, ADR-004): sebelum membaca, pastikan mayoritas masih mengakui node ini sebagai leader
+    // dan entri dari term-nya sendiri (no-op) sudah ter-commit, agar tidak membalas data basi.
+    async clientGet(key) {
         if (this.role !== ROLES.LEADER) {
-            return { success: false, message: "Not the leader", leaderId: this.leaderId };
+            return { success: false, message: NOT_LEADER, leaderId: this.leaderId };
+        }
+        const term = this.term;
+        const acks = await Promise.all(this.peers.map((peer) => this.replicateTo(peer)));
+        const confirmed = 1 + acks.filter(Boolean).length >= this.majority();
+        const committedInTerm = this.commitIndex >= 0 && this.log[this.commitIndex].term === term;
+
+        if (this.role !== ROLES.LEADER || this.term !== term || !confirmed || !committedInTerm) {
+            return { success: false, message: "Leadership not confirmed; retry" };
         }
         return { success: true, value: this.store.get(key) ?? null };
     }
