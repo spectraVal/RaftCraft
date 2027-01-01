@@ -1,6 +1,6 @@
 # Distributed Key-Value Store with Raft Consensus
 
-**Status**: MVP selesai (Milestone 0–5); tahap berikutnya: perbaikan correctness Raft
+**Status**: MVP selesai (Milestone 0–5) dan perbaikan correctness Raft; belum ada Docker Compose
 **Author**: spectraVal
 **Last updated**: 2027-01-01
 
@@ -47,6 +47,8 @@ Buka browser ke URL yang ditampilkan terminal dashboard (biasanya `http://localh
 - Dashboard: `http://localhost:8000`
 - Orchestrator control API: `http://localhost:7000` (`GET /nodes`, `POST /kill/:id`, `POST /revive/:id`)
 - Node API per node: `http://localhost:4001`, `:4002`, `:4003` (`GET /status`, `POST /client/set`, `GET /client/get/:key`)
+  - `POST /client/set` baru membalas `success: true` setelah entri ter-commit di mayoritas node. `GET /client/get/:key` memakai ReadIndex sehingga tidak membalas data basi.
+  - Keduanya membalas HTTP 503 jika hasilnya tidak bisa dipastikan (timeout 2 detik, leader turun, atau kepemimpinan tidak terkonfirmasi), dan `success: false` + `leaderId` jika dipanggil ke follower. Detail di [ADR-004](docs/adr/ADR-004-client-api-consistency.md).
 
 ### Menjalankan via Docker Compose
 > **Status**: TBD - stretch goal, belum diimplementasikan. Lihat ADR-003 untuk keputusan deployment topology.
@@ -85,7 +87,7 @@ Skenario yang terbukti bekerja dan dapat direplikasi:
 5. Kill 2 dari 3 node lalu revive salah satu → cluster kembali mencapai quorum dan memilih leader baru
 6. Seluruh proses di atas teramati real-time di dashboard React (perubahan warna kartu: hijau=leader, kuning=candidate, biru=follower, abu-abu=unreachable)
 
-**Catatan**: node yang di-revive kehilangan state sebelumnya (term kembali ke 0, log kosong) - ini konsekuensi dari keputusan in-memory log (ADR-002), bukan bug.
+**Catatan**: node yang di-revive kehilangan state sebelumnya (term kembali ke 0, log kosong) - ini konsekuensi dari keputusan in-memory log (ADR-002). Dampaknya terhadap safety dijelaskan di Bagian 6.
 
 ---
 
@@ -103,6 +105,19 @@ Rincian lengkap ada di [`docs/02-PROJECT_OVERVIEW.md`](docs/02-PROJECT_OVERVIEW.
 ## 6. Pernyataan Batasan yang Jujur
 
 Implementasi ini **tidak** diklaim sebagai "100% sesuai spesifikasi paper Raft secara lengkap" (Ongaro & Ousterhout, 2014). Target yang ditetapkan adalah kebenaran fungsional pada skenario umum (leader gagal → re-election → konsistensi data terjaga). Edge case yang belum ditangani (misalnya kasus network partition yang kompleks) akan didokumentasikan secara terbuka di bagian ini seiring pengembangan, bukan disembunyikan.
+
+Yang sudah ditangani dan diuji (unit test di `node/src/raft-node.test.js`, regression test multi-proses di `node/src/raft-safety.integration.test.js`):
+- Election restriction (§5.4.1): node hanya memilih kandidat yang log-nya minimal se-up-to-date log sendiri.
+- Leader yang melihat term lebih tinggi langsung berhenti mengirim heartbeat, sehingga tidak ada dua node yang bertindak sebagai leader di term yang sama.
+- Replikasi tahan terhadap request dan balasan yang tiba tidak berurutan; follower hanya memotong log saat ada konflik.
+- Leader baru menambahkan entri no-op agar entri dari term sebelumnya ter-commit (§5.4.2, §8).
+- `set` dan `get` linearizable (ADR-004).
+
+Keterbatasan yang diketahui:
+- **Tidak ada persistence** (ADR-002). Node yang di-revive lupa `votedFor`, sehingga bisa memberi vote kedua di term yang sebelumnya sudah ia beri vote, dan hal itu memungkinkan dua leader di term yang sama.
+- **Tidak ada check quorum**: leader yang terisolasi tetap berstatus `leader` sampai menerima term lebih tinggi. Leader tersebut tidak dapat melayani `set` maupun `get` (HTTP 503).
+- **Tidak ada deduplikasi request**: `set` yang gagal karena timeout mungkin tetap ter-commit; client yang mengulang bisa menerapkan write yang sama dua kali.
+- **Keanggotaan cluster statis**: konfigurasi 3 node ditetapkan di orchestrator, dan perhitungan mayoritas hanya benar untuk jumlah node ganjil.
 
 ---
 
