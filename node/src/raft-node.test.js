@@ -297,3 +297,31 @@ test('get leader baru mengembalikan data committed dari term sebelumnya, bukan n
 
   assert.deepEqual(read.result, { success: true, value: 'bar' });
 });
+
+test('follower tidak mereset election timer saat menolak kandidat ber-term lebih tinggi yang log-nya tertinggal', (t) => {
+  t.mock.method(Math, 'random', () => 0); // election timeout tepat 150ms
+  const { node } = createNode(t);
+  node.handleAppendEntries({ term: 1, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [setEntry(1, 'a', 1)], leaderCommit: 0 });
+
+  t.mock.timers.tick(100);
+  assert.equal(node.handleRequestVote(5, 'X', -1, 0), false, 'precondition: kandidat berlog kosong ditolak');
+  t.mock.timers.tick(60); // 160ms sejak heartbeat terakhir
+
+  assert.equal(node.role, ROLES.CANDIDATE, 'kandidat yang ditolak tidak boleh menunda election');
+});
+
+test('split vote: kandidat memulai election baru di term berikutnya saat timeout berikutnya', async (t) => {
+  t.mock.method(Math, 'random', () => 0); // election timeout tepat 150ms
+  const { node, calls } = createNode(t);
+  t.mock.timers.tick(150);
+  await flush();
+  for (const call of open(calls, '/request-vote')) call.reply({ voteGranted: false, term: 1 }); // peer sudah memilih kandidat lain
+  await flush();
+  assert.equal(node.role, ROLES.CANDIDATE, 'tanpa mayoritas node tetap kandidat');
+
+  t.mock.timers.tick(150);
+  await flush();
+
+  assert.equal(node.term, 2);
+  assert.ok(open(calls, '/request-vote').every((c) => c.body.term === 2));
+});

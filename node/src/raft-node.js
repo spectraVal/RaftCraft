@@ -124,6 +124,10 @@ export class RaftNode {
             this.votedFor = null;
             this.leaderId = null;
         }
+        // Follower tidak mereset timer di sini: menurut §5.2 timer hanya direset saat memberi vote atau menerima
+        // AppendEntries yang sah, agar kandidat dengan log tertinggal tidak bisa terus menunda election.
+        if (this.role === ROLES.FOLLOWER) return;
+
         this.role = ROLES.FOLLOWER;
         clearInterval(this.hearbeatInterval);
         this.hearbeatInterval = null;
@@ -243,6 +247,7 @@ export class RaftNode {
 
         this.becomeFollower(term);
         this.leaderId = leaderId;
+        this.resetElectionTimer();
 
         if (prevLogIndex >= 0) {
             const prevEntry = this.log[prevLogIndex];
