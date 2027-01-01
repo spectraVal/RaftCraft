@@ -158,3 +158,57 @@ test('kandidat langsung menjadi leader saat mayoritas tercapai tanpa menunggu pe
 
   assert.equal(node.role, ROLES.LEADER);
 });
+
+test('AppendEntries basi yang datang terlambat tidak memotong entri yang sudah cocok', (t) => {
+  const { node } = createNode(t);
+  const e0 = setEntry(1, 'a', 1);
+  const e1 = setEntry(1, 'b', 2);
+  node.handleAppendEntries({ term: 1, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [e0, e1], leaderCommit: -1 });
+  // request lebih lama dari leader yang sama, tiba setelah request di atas
+  node.handleAppendEntries({ term: 1, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [e0], leaderCommit: -1 });
+
+  assert.equal(node.log.length, 2, 'entri index 1 tidak boleh hilang');
+});
+
+test('follower memotong log mulai dari entri yang konflik dengan leader', (t) => {
+  const { node } = createNode(t);
+  node.handleAppendEntries({ term: 1, leaderId: 'B', prevLogIndex: -1, prevLogTerm: 0, entries: [setEntry(1, 'a', 1), setEntry(1, 'b', 2)], leaderCommit: 0 });
+  node.handleAppendEntries({ term: 2, leaderId: 'C', prevLogIndex: 0, prevLogTerm: 1, entries: [setEntry(2, 'c', 3)], leaderCommit: 0 });
+
+  assert.deepEqual(node.log.map((e) => e.term), [1, 2]);
+  assert.equal(node.log[1].command.key, 'c');
+});
+
+test('matchIndex tidak mundur saat balasan AppendEntries datang tidak berurutan', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+
+  node.clientSet('k1', 'v1');
+  t.mock.timers.tick(50);
+  const first = open(calls, '/append-entries').find((c) => c.peer === 'B');
+  node.clientSet('k2', 'v2');
+  t.mock.timers.tick(50);
+  const second = open(calls, '/append-entries').find((c) => c.peer === 'B' && c !== first);
+  assert.ok(second.body.entries.length > first.body.entries.length, 'precondition: request kedua membawa lebih banyak entri');
+
+  second.reply({ success: true, term: node.term });
+  await flush();
+  first.reply({ success: true, term: node.term });
+  await flush();
+
+  assert.equal(node.matchIndex.B, node.log.length - 1);
+});
+
+test('balasan AppendEntries yang tiba setelah leader turun diabaikan', async (t) => {
+  const { node, calls } = createNode(t);
+  await electLeader(t, node, calls);
+  node.clientSet('k1', 'v1');
+  t.mock.timers.tick(50);
+  const inFlight = open(calls, '/append-entries');
+
+  node.handleRequestVote(node.term + 1, 'Z', 99, 99);
+  for (const call of inFlight) call.reply({ success: true, term: call.body.term });
+  await flush();
+
+  assert.deepEqual(node.matchIndex, { B: -1, C: -1 }, 'node yang sudah bukan leader tidak boleh mencatat replikasi');
+});

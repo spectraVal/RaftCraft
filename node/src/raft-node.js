@@ -149,10 +149,11 @@ export class RaftNode {
         const prevLogIndex = nextIdx - 1;
         const prevLogTerm = prevLogIndex >= 0 ? this.log[prevLogIndex].term : 0;
         const entries = this.log.slice(nextIdx);
+        const sentTerm = this.term;
 
         try {
             const data = await this.send(peer, "/append-entries", {
-                term: this.term,
+                term: sentTerm,
                 leaderId: this.id,
                 prevLogIndex,
                 prevLogTerm,
@@ -164,9 +165,12 @@ export class RaftNode {
                 this.becomeFollower(data.term);
                 return;
             }
+            // Balasan untuk request dari term/kepemimpinan yang sudah lewat tidak boleh mengubah state leader.
+            if (this.role !== ROLES.LEADER || this.term !== sentTerm) return;
 
             if (data.success) {
-                this.matchIndex[peer] = prevLogIndex + entries.length;
+                // Balasan bisa tiba tidak berurutan; matchIndex hanya boleh naik.
+                this.matchIndex[peer] = Math.max(this.matchIndex[peer], prevLogIndex + entries.length);
                 this.nextIndex[peer] = this.matchIndex[peer] + 1;
                 this.updateCommitIndex();
             } else {
@@ -217,10 +221,20 @@ export class RaftNode {
             }
         }
 
-        this.log = this.log.slice(0, prevLogIndex + 1).concat(entries);
+        // Potong log hanya jika ada konflik (§5.3). Memotong tanpa syarat membuat AppendEntries basi
+        // yang tiba terlambat menghapus entri yang sudah dihitung leader sebagai ter-replikasi.
+        entries.forEach((entry, i) => {
+            const index = prevLogIndex + 1 + i;
+            if (this.log[index] && this.log[index].term !== entry.term) {
+                this.log = this.log.slice(0, index);
+            }
+            if (!this.log[index]) this.log.push(entry);
+        });
 
-        if (leaderCommit > this.commitIndex) {
-            this.commitIndex = Math.min(leaderCommit, this.log.length - 1);
+        // Batasi ke entri baru terakhir: sisa log setelahnya belum diverifikasi oleh leader ini.
+        const newCommitIndex = Math.min(leaderCommit, prevLogIndex + entries.length);
+        if (newCommitIndex > this.commitIndex) {
+            this.commitIndex = newCommitIndex;
             this.applyCommitted();
         }
 
