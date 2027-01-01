@@ -1,9 +1,23 @@
 export const ROLES = { FOLLOWER: "follower", CANDIDATE: "candidate", LEADER: "leader" };
 
+const RPC_TIMEOUT_MS = 150; // di bawah election timeout minimum, agar RPC macet tidak melewati satu putaran election
+
+async function httpSend(peer, path, body) {
+    const response = await fetch(`http://${peer}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    });
+    return response.json();
+}
+
 export class RaftNode {
-    constructor (id, peers) {
+    // send(peer, path, body) -> Promise<response JSON>; bisa diganti di unit test
+    constructor (id, peers, { send = httpSend } = {}) {
         this.id = id;
         this.peers = peers; // array "host:port"
+        this.send = send;
         this.term = 0;
         this.votedFor = null;
         this.role = ROLES.FOLLOWER;
@@ -56,12 +70,7 @@ export class RaftNode {
 
     async requestVoteFrom(peer) {
         try {
-            const response = await fetch(`http://${peer}/request-vote`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ term: this.term, candidateId: this.id })
-            });
-            const data = await response.json();
+            const data = await this.send(peer, "/request-vote", { term: this.term, candidateId: this.id });
             return data.voteGranted;
         } catch (err) {
             console.error(`[Node ${this.id}] Error requesting vote from ${peer}:`, err);
@@ -116,20 +125,14 @@ export class RaftNode {
         const entries = this.log.slice(nextIdx);
 
         try {
-            const response = await fetch(`http://${peer}/append-entries`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    term: this.term,
-                    leaderId: this.id,
-                    prevLogIndex,
-                    prevLogTerm,
-                    entries,
-                    leaderCommit: this.commitIndex,
-                }),
+            const data = await this.send(peer, "/append-entries", {
+                term: this.term,
+                leaderId: this.id,
+                prevLogIndex,
+                prevLogTerm,
+                entries,
+                leaderCommit: this.commitIndex,
             });
-
-            const data = await response.json();
 
             if (data.term > this.term) {
                 this.term = data.term;
@@ -218,6 +221,11 @@ export class RaftNode {
             return { success: false, message: "Not the leader", leaderId: this.leaderId };
         }
         return { success: true, value: this.store.get(key) ?? null };
+    }
+
+    stop() {
+        clearTimeout(this.electionTimer);
+        clearInterval(this.hearbeatInterval);
     }
 
     getStatus() {

@@ -21,7 +21,7 @@ Dokumentasi lengkap konteks dan tujuan proyek tersedia di:
 ## 2. Cara Menjalankan
 
 ### Prasyarat
-- Node.js versi 18+
+- Node.js versi 22+
 
 ### Menjalankan (mode development, tanpa Docker)
 
